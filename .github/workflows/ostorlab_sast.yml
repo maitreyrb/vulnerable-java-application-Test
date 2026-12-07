@@ -25,14 +25,11 @@ jobs:
         with:
           scan_profile: source_code_fast_scan
           asset_type: repository
-          scan_title: sast_scan_${{ github.ref_name }}
+          scan_title: source_code_scan_ci
           ostorlab_api_key: ${{ secrets.ostorlab_api_key }}
           break_on_risk_rating: HIGH
           max_wait_minutes: 60
-          extra: --sbom
 
       - name: Get scan id
-        env:
-          SCAN_ID: ${{ steps.start_scan.outputs.scan_id }}
-        run: |
-          echo "Scan created with id ${SCAN_ID}. You can access the full report at: https://report.ostorlab.co/scan/${SCAN_ID}/"
+        run: echo "Scan Created with id ${{ steps.start_scan.outputs.scan_id }} you can access the full report at https://report.ostorlab.co/scan/${{ steps.start_scan.outputs.scan_id }}/"
+
