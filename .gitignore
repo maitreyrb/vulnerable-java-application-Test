@@ -38,3 +38,7 @@ out/
 .idea
 .gradle
 .DS_Store
+
+.devsecops-cache/
+.devsecops-results/
+security-results/

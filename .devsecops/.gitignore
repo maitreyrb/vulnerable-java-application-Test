@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+.devsecops-cache/
+.devsecops-results/

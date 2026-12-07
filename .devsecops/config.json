@@ -1,0 +1,29 @@
+{
+  "images": {
+    "gitleaks": "zricethezav/gitleaks:v8.24.3",
+    "semgrep": "semgrep/semgrep:1.100.0",
+    "trivy": "aquasec/trivy:0.61.1",
+    "syft": "anchore/syft:v1.20.0",
+    "opa": "openpolicyagent/opa:1.0.0",
+    "cosign": "ghcr.io/sigstore/cosign/cosign:v2.4.1"
+  },
+  "timeouts_seconds": {
+    "gitleaks": 300,
+    "semgrep": 900,
+    "trivy": 900,
+    "syft": 300,
+    "opa": 60,
+    "cosign": 120
+  },
+  "blocked_severities": [
+    "HIGH",
+    "CRITICAL"
+  ],
+  "ai": {
+    "provider": "kimi",
+    "model": "kimi-for-coding",
+    "base_url": "https://api.kimi.ai/coding/v1",
+    "max_findings": 5,
+    "timeout_seconds": 120
+  }
+}

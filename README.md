@@ -6,6 +6,17 @@ This repository contains a sample application, the "Websites Tester Service", th
 > This application is purposely vulnerable and can trivially be hacked. Don't expose it to the Internet, and don't run it in a production environment.
 > Instead, you can run it locally on your machine, or in a cloud environment on a private VPC.
 
+## AI DevSecOps assurance
+
+The repository includes a local/open-source security pipeline under `.devsecops/` and a GitHub Actions workflow named `AI DevSecOps Assurance`. It runs Gitleaks, Semgrep, Trivy, Syft and OPA, with optional advisory Kimi finding reviews. AI cannot suppress findings or approve a release.
+
+```bash
+python .devsecops/devsecops.py doctor
+python .devsecops/devsecops.py scan . --ai --require-ai
+```
+
+Set `KIMI_API_KEY` locally for the Kimi review, or configure the `KIMI_API_KEY` repository secret for GitHub Actions. The intentionally vulnerable application is expected to produce a `DENY` decision. See `.devsecops/README.md` for output and policy details.
+
 ## Running locally
 
 1. Build the image locally, or use `ghcr.io/datadog/vulnerable-java-application`:

@@ -1,0 +1,47 @@
+name: AI DevSecOps Assurance
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-assurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check pipeline prerequisites
+        run: python .devsecops/devsecops.py doctor
+
+      - name: Run deterministic assurance pipeline with advisory Kimi review
+        env:
+          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+        run: >-
+          python .devsecops/devsecops.py scan .
+          --output "${{ runner.temp }}/security-results"
+          --ai
+          --require-ai
+
+      - name: Upload security evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-devsecops-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/security-results
+          if-no-files-found: error
+          retention-days: 30
