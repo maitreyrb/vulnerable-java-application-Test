@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   ostorlab_sast:
@@ -29,6 +30,23 @@ jobs:
           ostorlab_api_key: ${{ secrets.ostorlab_api_key }}
           break_on_risk_rating: HIGH
           max_wait_minutes: 60
-      - name: Get scan id
-        run: echo "Scan Created with id ${{ steps.start_scan.outputs.scan_id }} you can access the full report at https://report.ostorlab.co/scan/${{ steps.start_scan.outputs.scan_id }}/"
 
+      - name: Get scan id
+        if: always()
+        env:
+          SCAN_ID: ${{ steps.start_scan.outputs.scan_id }}
+        run: |
+          echo "Scan created with id ${SCAN_ID}. Full report: https://report.ostorlab.co/scan/${SCAN_ID}/"
+
+      - name: Comment on PR
+        if: always() && github.event_name == 'pull_request' && steps.start_scan.outputs.scan_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_ID: ${{ steps.start_scan.outputs.scan_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SCAN_RESULT: ${{ steps.start_scan.outcome }}
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "### Ostorlab SAST Scan
+          - Result: ${SCAN_RESULT}
+          - Scan ID: ${SCAN_ID}
+          - Report: https://report.ostorlab.co/scan/${SCAN_ID}/"
