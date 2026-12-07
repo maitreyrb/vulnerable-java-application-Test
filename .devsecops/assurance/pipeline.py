@@ -132,6 +132,8 @@ class LocalPipeline:
             "--mount",
             f"type=bind,source={self.output},target=/out",
         ]
+        if hasattr(os, "getuid") and hasattr(os, "getgid"):
+            command.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
         if not network:
             command.extend(["--network", "none"])
         return command
@@ -245,6 +247,7 @@ class LocalPipeline:
             ["dir:/src", "-o", "spdx-json=/out/sbom/sbom.spdx.json"],
             self.output / "sbom" / "sbom.spdx.json",
             network=False,
+            extra=["-e", "SYFT_CHECK_FOR_APP_UPDATE=false"],
         )
 
     def _evaluate_policy(self, findings: list[dict[str, Any]]) -> tuple[dict[str, Any], bool]:
