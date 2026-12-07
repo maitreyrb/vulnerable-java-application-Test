@@ -25,7 +25,6 @@ jobs:
         with:
           scan_profile: source_code_fast_scan
           asset_type: repository
-          target: ${{ github.event.repository.name }}
           scan_title: sast_scan_${{ github.ref_name }}
           ostorlab_api_key: ${{ secrets.ostorlab_api_key }}
           break_on_risk_rating: HIGH
