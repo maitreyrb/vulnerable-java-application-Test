@@ -1,0 +1,39 @@
+name: Ostorlab SAST Scan
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ostorlab_sast:
+    runs-on: ubuntu-latest
+    name: Ostorlab Source Code Scan
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Launch Ostorlab SAST scan
+        id: start_scan
+        # v2.2.0, pinned to the tag's commit
+        uses: Ostorlab/ostorlab_actions@fa4d14dd21dde55c705d10e46e9143047999a87d
+        with:
+          scan_profile: source_code_fast_scan
+          asset_type: repository
+          target: ${{ github.event.repository.name }}
+          scan_title: sast_scan_${{ github.ref_name }}
+          ostorlab_api_key: ${{ secrets.ostorlab_api_key }}
+          break_on_risk_rating: HIGH
+          max_wait_minutes: 60
+          extra: --sbom
+
+      - name: Get scan id
+        env:
+          SCAN_ID: ${{ steps.start_scan.outputs.scan_id }}
+        run: |
+          echo "Scan created with id ${SCAN_ID}. You can access the full report at: https://report.ostorlab.co/scan/${SCAN_ID}/"
