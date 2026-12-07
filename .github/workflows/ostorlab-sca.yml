@@ -1,0 +1,148 @@
+# Uses the `repository` asset type, which needs Ostorlab/ostorlab_actions v2.2.0 or later.
+# The Ostorlab platform clones the code through your organisation's GitHub source code
+# integration, so nothing is uploaded from the runner and no checkout step is needed.
+#
+# Before the first run:
+#   1. Ostorlab console > Integrations > Source code: connect GitHub and grant access to
+#      maitreyrb/juice-shop. If it is not connected, the scan exits with code 2 and the log
+#      says it "found 0" repositories.
+#   2. Repository secret OSTORLAB_API_KEY (already added).
+#   3. Optional: install the "Ostorlab Security Scanner" GitHub App to get findings posted
+#      as pull request comments.
+#
+# Risk gate: the job fails when the scan risk rating is strictly higher than the threshold.
+#   MEDIUM -> fails on HIGH or CRITICAL (default)
+#   HIGH   -> fails on CRITICAL only
+#   LOW    -> fails on MEDIUM, HIGH or CRITICAL
+# Change the default for push and PR runs with the repository variable
+# OSTORLAB_BREAK_ON_RISK_RATING (Settings > Secrets and variables > Actions > Variables).
+
+name: Ostorlab SAST & SCA
+
+on:
+  push:
+    branches: [master, main, develop]
+    paths-ignore:
+      - '**/*.md'
+      - 'screenshots/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  pull_request:
+    branches: [master, main, develop]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - '**/*.md'
+      - 'screenshots/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+    inputs:
+      scan_profile:
+        description: 'Ostorlab scan profile'
+        type: choice
+        options:
+          - source_code_fast_scan
+        default: source_code_fast_scan
+      break_on_risk_rating:
+        description: 'Fail when the risk rating is strictly higher than this (NONE = do not wait or gate)'
+        type: choice
+        options:
+          - MEDIUM
+          - HIGH
+          - LOW
+          - POTENTIALLY
+          - NONE
+        default: MEDIUM
+      max_wait_minutes:
+        description: 'Maximum minutes to wait for the scan result'
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ostorlab-sast-sca-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ostorlab-source-code-scan:
+    name: Ostorlab source code scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Secrets are not passed to pull requests from forks, and draft PRs are skipped
+    # until they are marked ready for review.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.draft == false)
+
+    env:
+      SCAN_PROFILE: ${{ inputs.scan_profile || 'source_code_fast_scan' }}
+      BREAK_ON_RISK_RATING: ${{ inputs.break_on_risk_rating || vars.OSTORLAB_BREAK_ON_RISK_RATING || 'MEDIUM' }}
+      MAX_WAIT_MINUTES: ${{ inputs.max_wait_minutes || 60 }}
+      SCAN_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+    steps:
+      - name: Check Ostorlab API key
+        env:
+          OSTORLAB_API_KEY: ${{ secrets.OSTORLAB_API_KEY }}
+        run: |
+          if [ -z "$OSTORLAB_API_KEY" ]; then
+            echo "::error title=Missing secret::OSTORLAB_API_KEY is not set for this repository."
+            exit 1
+          fi
+
+      - name: Resolve scan settings
+        id: settings
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$BREAK_ON_RISK_RATING" = "NONE" ]; then
+            echo "break_on_risk_rating=" >> "$GITHUB_OUTPUT"
+          else
+            echo "break_on_risk_rating=$BREAK_ON_RISK_RATING" >> "$GITHUB_OUTPUT"
+          fi
+          short_sha="${SCAN_COMMIT:0:7}"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            title="SAST/SCA ${REPO} PR #${PR_NUMBER} @ ${short_sha}"
+          else
+            title="SAST/SCA ${REPO} ${REF_NAME} @ ${short_sha} (${EVENT_NAME})"
+          fi
+          echo "scan_title=$title" >> "$GITHUB_OUTPUT"
+
+      - name: Run Ostorlab source code scan
+        id: ostorlab
+        # v2.2.0, pinned to the tag's commit
+        uses: Ostorlab/ostorlab_actions@fa4d14dd21dde55c705d10e46e9143047999a87d
+        with:
+          scan_profile: ${{ env.SCAN_PROFILE }}
+          asset_type: repository
+          scan_title: ${{ steps.settings.outputs.scan_title }}
+          ostorlab_api_key: ${{ secrets.ostorlab_api_key }}
+          break_on_risk_rating: ${{ steps.settings.outputs.break_on_risk_rating }}
+          max_wait_minutes: ${{ env.MAX_WAIT_MINUTES }}
+
+      - name: Job summary
+        if: always()
+        env:
+          SCAN_TITLE: ${{ steps.settings.outputs.scan_title }}
+          GATE: ${{ steps.settings.outputs.break_on_risk_rating }}
+          OUTCOME: ${{ steps.ostorlab.outcome }}
+        run: |
+          {
+            echo "## Ostorlab SAST & SCA"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Repository | \`${{ github.repository }}\` |"
+            echo "| Commit | \`${SCAN_COMMIT}\` |"
+            echo "| Trigger | \`${{ github.event_name }}\` |"
+            echo "| Scan title | ${SCAN_TITLE} |"
+            echo "| Profile | \`${SCAN_PROFILE}\` (SAST, secrets, SCA) |"
+            echo "| Fails when rating is above | \`${GATE:-not gated}\` |"
+            echo "| Result | \`${OUTCOME}\` |"
+            echo ""
+            echo "Full findings: [Ostorlab report](https://report.ostorlab.co/) (search for the scan title)."
+          } >> "$GITHUB_STEP_SUMMARY"
