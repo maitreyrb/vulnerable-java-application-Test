@@ -24,11 +24,12 @@
 #
 # Only the DEFAULT-BRANCH version of this file ever decides. `pull_request`
 # and `pull_request_review_comment` runs use the workflow file from the PR's
-# own head commit, so a PR could edit the gate to always pass. Instead:
-#   - pull_request_target runs this file from the base branch on every push;
-#   - triage comments start .github/workflows/security-triage-trigger.yml,
-#     which does nothing itself, and its completion starts this file from the
-#     default branch via workflow_run.
+# own head commit, so a PR could edit the gate to always pass. Instead, PR
+# pushes and triage comments start .github/workflows/security-triage-trigger.yml,
+# which does nothing itself, and its completion starts this file from the
+# default branch through workflow_run. (pull_request_target would also work,
+# but GitHub blocks it on public repositories by default.) The status is
+# posted per head commit, so a new push stays blocked until it is evaluated.
 # This is safe because the job never checks out or executes PR code.
 #
 # Require the commit status "security-triage/decision" (posted by this job) in
@@ -38,9 +39,7 @@
 name: Security triage gate
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
-  # Re-evaluate after any triage, approval, edit or deletion in a scanner
+  # Every PR push and every triage, approval, edit or deletion in a scanner
   # thread, including the Ostorlab bot's confirmation reply.
   workflow_run:
     workflows: ['Security triage trigger']
