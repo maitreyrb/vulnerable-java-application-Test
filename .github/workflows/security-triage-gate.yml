@@ -22,7 +22,8 @@
 # approve itself by editing them. The script is inline and the job does not
 # check out PR code, so nothing from the PR is executed.
 #
-# Make this job ("Security triage gate") a required status check. See
+# Require the commit status "security-triage/decision" (posted by this job) in
+# branch protection, not the "Security triage gate" check run. See
 # docs/SECURITY-TRIAGE-POLICY.md and .github/rulesets/main-branch-protection.json.
 
 name: Security triage gate
@@ -47,6 +48,7 @@ on:
 permissions:
   contents: read
   pull-requests: write # upsert the gate's status comment on the PR
+  statuses: write      # post the security-triage/decision commit status
 
 concurrency:
   group: security-triage-gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || inputs.pr_number || github.run_id }}
@@ -294,6 +296,23 @@ jobs:
             } catch (e) {
               core.warning(`Could not post the PR comment (read-only token?): ${e.message}`);
             }
+
+            // The REQUIRED signal. Runs triggered by review comments get their own
+            // check suite, so an older passing "Security triage gate" check run from
+            // the pull_request event would still satisfy branch protection. A commit
+            // status with a fixed context is replaced by each newer run, so the
+            // latest decision always wins. Require "security-triage/decision" in the
+            // ruleset (source pinned to GitHub Actions).
+            const statusSha = context.eventName === 'merge_group' ? context.payload.merge_group.head_sha : pr.head.sha;
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: statusSha,
+              context: 'security-triage/decision',
+              state: problems.length ? 'failure' : 'success',
+              description: problems.length
+                ? `${problems.length} dismissed finding(s) need AppSec approval`
+                : 'No unapproved Ostorlab dismissals',
+              target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+            });
 
             if (problems.length) {
               for (const p of problems) core.error(p, { title: 'Unapproved Ostorlab dismissal' });

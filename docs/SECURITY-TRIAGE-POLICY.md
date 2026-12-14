@@ -38,7 +38,7 @@ In practice a developer can dismiss their own Critical finding and merge.
 
 | Control | File | What it stops |
 |---|---|---|
-| Triage gate (required check) | `.github/workflows/security-triage-gate.yml` | Merging with an unapproved dismissal, including a dismissal made after the gate had passed |
+| Triage gate (required commit status `security-triage/decision`) | `.github/workflows/security-triage-gate.yml` | Merging with an unapproved dismissal, including a dismissal made after the gate had passed |
 | Approver list and limits | `security/triage-policy.json` (read from the **base** branch) | A PR adding its author as an approver |
 | Time-boxed exceptions | `security/exceptions.json` (read from the **base** branch) | Permanent, unreviewed accepted risk |
 | Audit trail | `.github/workflows/security-triage-audit.yml` | Silent dismissals and deleted evidence (developers cannot delete issues) |
