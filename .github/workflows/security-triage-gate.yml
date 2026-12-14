@@ -22,6 +22,15 @@
 # approve itself by editing them. The script is inline and the job does not
 # check out PR code, so nothing from the PR is executed.
 #
+# Only the DEFAULT-BRANCH version of this file ever decides. `pull_request`
+# and `pull_request_review_comment` runs use the workflow file from the PR's
+# own head commit, so a PR could edit the gate to always pass. Instead:
+#   - pull_request_target runs this file from the base branch on every push;
+#   - triage comments start .github/workflows/security-triage-trigger.yml,
+#     which does nothing itself, and its completion starts this file from the
+#     default branch via workflow_run.
+# This is safe because the job never checks out or executes PR code.
+#
 # Require the commit status "security-triage/decision" (posted by this job) in
 # branch protection, not the "Security triage gate" check run. See
 # docs/SECURITY-TRIAGE-POLICY.md and .github/rulesets/main-branch-protection.json.
@@ -29,14 +38,13 @@
 name: Security triage gate
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
-  # Re-evaluate whenever someone triages, approves, edits or deletes in a
-  # scanner thread, and when the Ostorlab bot posts its confirmation reply.
-  pull_request_review_comment:
-    types: [created, edited, deleted]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
+  # Re-evaluate after any triage, approval, edit or deletion in a scanner
+  # thread, including the Ostorlab bot's confirmation reply.
+  workflow_run:
+    workflows: ['Security triage trigger']
+    types: [completed]
   merge_group:
   workflow_dispatch:
     inputs:
@@ -51,7 +59,7 @@ permissions:
   statuses: write      # post the security-triage/decision commit status
 
 concurrency:
-  group: security-triage-gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || inputs.pr_number || github.run_id }}
+  group: security-triage-gate-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.merge_group.head_ref || inputs.pr_number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -93,6 +101,15 @@ jobs:
             } else if (context.eventName === 'merge_group') {
               const m = /\/pr-(\d+)-/.exec(context.payload.merge_group.head_ref || '');
               prNumber = m && Number(m[1]);
+            } else if (context.eventName === 'workflow_run') {
+              // Only used to find the PR; everything else is re-read from the API.
+              const wr = context.payload.workflow_run;
+              prNumber = wr.pull_requests && wr.pull_requests[0] && wr.pull_requests[0].number;
+              if (!prNumber) {
+                const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: wr.head_sha });
+                const open = data.find((p) => p.state === 'open');
+                prNumber = open && open.number;
+              }
             } else if (process.env.INPUT_PR) {
               prNumber = Number(process.env.INPUT_PR);
             }
