@@ -1,0 +1,26 @@
+# Security triage trigger
+#
+# Does nothing by itself. Review-comment events run workflows from the PR's
+# own head commit, which the PR author controls, so the decision is not made
+# here. When this run completes, the default-branch version of
+# security-triage-gate.yml starts through `workflow_run` and re-evaluates the PR.
+
+name: Security triage trigger
+
+on:
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Security triage trigger
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Triage activity on PR #${PR}; the default-branch gate re-evaluates it through workflow_run."
+        env:
+          PR: ${{ github.event.pull_request.number }}
