@@ -1,0 +1,96 @@
+# Security triage audit trail
+#
+# Records every Ostorlab triage command (/false_positive, /exception, /open and
+# aliases) and every /appsec-approve as an issue labelled "security-triage-audit".
+# It also raises a "tamper" issue when one of these comments, or an Ostorlab
+# confirmation reply, is EDITED or DELETED.
+#
+# Why issues: users with Write access can edit or delete PR comments, but only
+# admins can delete issues. The issues give AppSec a record that developers
+# cannot quietly remove, and a filter to review dismissals:
+#   is:issue label:security-triage-audit
+
+name: Security triage audit
+
+on:
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  audit:
+    name: Security triage audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record triage activity
+        # v7.0.1, pinned to the tag's commit
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        env:
+          SCANNER_BOT: ostorlab-security-scanner[bot]
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const BOT = (process.env.SCANNER_BOT || '').toLowerCase();
+            const LABEL = 'security-triage-audit';
+            const { action, comment, pull_request: pr, changes } = context.payload;
+            const login = comment.user.login;
+            const body = comment.body || '';
+
+            const isCommand = /^\s*\/(false[_-]?positive|falsepositive|fp|exception|exc|re[-_]?open|open)\b/i.test(body);
+            const isApproval = /^\s*\/appsec[-_]approve\b/i.test(body);
+            const isConfirmation = login.toLowerCase() === BOT && /^\s*Marked as (false positive|exception|reopened) in Ostorlab/i.test(body);
+            const wasCommand = changes && changes.body &&
+              /^\s*\/(false[_-]?positive|falsepositive|fp|exception|exc|re[-_]?open|open|appsec[-_]approve)\b/i.test(changes.body.from || '');
+
+            let kind = null;
+            if (action === 'created' && (isCommand || isApproval)) kind = isApproval ? 'approval' : 'command';
+            if (action === 'edited' && (isCommand || isApproval || isConfirmation || wasCommand)) kind = 'tamper-edit';
+            if (action === 'deleted' && (isCommand || isApproval || isConfirmation)) kind = 'tamper-delete';
+            if (!kind) { core.info('Not a triage-related comment; nothing to record.'); return; }
+
+            // Comment text is untrusted: put it in a fence it cannot close, and
+            // break @mentions so the issue does not ping anyone.
+            const fence = (t) => '~~~~text\n' + String(t).replace(/~~~~/g, '~ ~ ~ ~').replace(/@/g, '@​') + '\n~~~~';
+            const short = body.split('\n')[0].slice(0, 60);
+            const titles = {
+              'command': `Triage: ${short} on PR #${pr.number} by ${login}`,
+              'approval': `AppSec approval on PR #${pr.number} by ${login}`,
+              'tamper-edit': `⚠️ Triage comment EDITED on PR #${pr.number} by ${context.actor}`,
+              'tamper-delete': `⚠️ Triage comment DELETED on PR #${pr.number} by ${context.actor}`,
+            };
+            const lines = [
+              `| Field | Value |`, `|---|---|`,
+              `| Event | \`${action}\` |`,
+              `| Pull request | #${pr.number} (author \`${pr.user.login}\`) |`,
+              `| Comment author | \`${login}\` |`,
+              `| Acted by | \`${context.actor}\` |`,
+              `| File | \`${comment.path}\` line ${comment.line || comment.original_line || '?'} |`,
+              `| Thread | ${comment.in_reply_to_id ? 'reply to ' + comment.in_reply_to_id : 'root'} |`,
+              `| Comment | ${action === 'deleted' ? '(deleted) ' : ''}${comment.html_url} |`,
+              `| Time | ${new Date().toISOString()} |`,
+              '', '**Comment body:**', fence(body),
+            ];
+            if (kind === 'tamper-edit' && changes && changes.body) lines.push('', '**Previous body:**', fence(changes.body.from));
+            if (login.toLowerCase() === pr.user.login.toLowerCase() && kind === 'command') {
+              lines.push('', '> [!WARNING]', '> The PR author triaged a finding on their own pull request.');
+            }
+
+            try {
+              await github.rest.issues.createLabel({ owner, repo, name: LABEL, color: 'B60205', description: 'Audit trail for Ostorlab PR-comment triage' });
+            } catch (e) { if (e.status !== 422) throw e; } // 422 = label already exists
+
+            const labels = [LABEL];
+            if (kind.startsWith('tamper')) labels.push('security-tamper');
+            for (const l of labels.slice(1)) {
+              try { await github.rest.issues.createLabel({ owner, repo, name: l, color: '000000' }); } catch (e) { if (e.status !== 422) throw e; }
+            }
+
+            const { data: issue } = await github.rest.issues.create({
+              owner, repo, title: titles[kind], body: lines.join('\n'), labels,
+            });
+            core.notice(`Recorded ${kind} as issue #${issue.number}`);
+            if (kind.startsWith('tamper')) core.warning(`Triage comment ${action} by ${context.actor}`);

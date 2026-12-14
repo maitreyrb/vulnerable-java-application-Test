@@ -1,0 +1,9 @@
+# Security-critical paths need review from AppSec.
+# Replace @maitreyrb with your AppSec team (e.g. @your-org/appsec) once the repo
+# lives in an organisation. Enforced by "Require review from Code Owners" in
+# .github/rulesets/main-branch-protection.json.
+
+/.github/                @maitreyrb
+/security/               @maitreyrb
+/scripts/security/       @maitreyrb
+/docs/SECURITY-TRIAGE-POLICY.md  @maitreyrb
