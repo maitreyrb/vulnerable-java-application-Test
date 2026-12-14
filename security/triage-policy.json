@@ -1,0 +1,9 @@
+{
+  "_comment": "Read by .github/workflows/security-triage-gate.yml from the BASE branch only. Changes need AppSec (CODEOWNERS) review.",
+  "approvers": {
+    "_comment": "GitHub logins allowed to approve Ostorlab dismissals with /appsec-approve or in security/exceptions.json. They can never approve their own PR or their own dismissal. Add a second account here to test.",
+    "users": []
+  },
+  "max_exception_days": 90,
+  "min_reason_length": 15
+}

@@ -1,0 +1,301 @@
+# Security triage gate
+#
+# Blocks merging when an Ostorlab finding on this PR was marked False Positive or
+# Exception from a PR comment (/false_positive, /fp, /exception, /exc) and nobody
+# independent from AppSec approved that dismissal.
+#
+# Why: Ostorlab accepts these commands from anyone with repository Write access,
+# with no approval step, and recomputes the scan risk rating without the
+# dismissed finding. A developer can therefore dismiss their own Critical
+# finding, re-run the Ostorlab job and pass `break_on_risk_rating`. This gate
+# re-adds the separation of duties.
+#
+# A dismissal is approved when ONE of these is true:
+#   1. A user listed in security/triage-policy.json "approvers" replies in the
+#      same scanner thread with:  /appsec-approve <reason>
+#      - posted after the dismissal, never edited
+#      - not the PR author and not the person who dismissed the finding
+#   2. security/exceptions.json on the BASE branch has an unexpired entry for
+#      the finding's ticket key or vulnerability id, approved by an approver.
+#
+# Policy and exceptions are always read from the BASE branch, so a PR cannot
+# approve itself by editing them. The script is inline and the job does not
+# check out PR code, so nothing from the PR is executed.
+#
+# Make this job ("Security triage gate") a required status check. See
+# docs/SECURITY-TRIAGE-POLICY.md and .github/rulesets/main-branch-protection.json.
+
+name: Security triage gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Re-evaluate whenever someone triages, approves, edits or deletes in a
+  # scanner thread, and when the Ostorlab bot posts its confirmation reply.
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to evaluate'
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: write # upsert the gate's status comment on the PR
+
+concurrency:
+  group: security-triage-gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || inputs.pr_number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Security triage gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Evaluate Ostorlab dismissals on this pull request
+        # v7.0.1, pinned to the tag's commit
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        env:
+          SCANNER_BOT: ostorlab-security-scanner[bot]
+          INPUT_PR: ${{ inputs.pr_number }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const BOT = (process.env.SCANNER_BOT || '').toLowerCase();
+            const MARKER = '<!-- security-triage-gate -->';
+
+            const CMD_RE = /^\s*\/(false[_-]?positive|falsepositive|fp|exception|exc|re[-_]?open|open)\b[ \t]*([\s\S]*)$/i;
+            const CONFIRM_RE = /^\s*Marked as (false positive|exception|reopened) in Ostorlab \(([^)\s]+)\)/i;
+            const APPROVE_RE = /^\s*\/appsec[-_]approve\b[ \t]*([\s\S]*)$/i;
+            const VULN_ID_RE = /ostorlab-vulnerability-id:\s*(\d+)/i;
+
+            const cmdKind = (w) => {
+              const k = w.toLowerCase().replace(/[-_]/g, '');
+              if (k === 'falsepositive' || k === 'fp') return 'false_positive';
+              if (k === 'exception' || k === 'exc') return 'exception';
+              return 'open';
+            };
+            const byTime = (a, b) =>
+              (new Date(a.created_at) - new Date(b.created_at)) || (a.id - b.id);
+
+            // ---------- 1. Which PR? ----------
+            let prNumber;
+            if (context.payload.pull_request) {
+              prNumber = context.payload.pull_request.number;
+            } else if (context.eventName === 'merge_group') {
+              const m = /\/pr-(\d+)-/.exec(context.payload.merge_group.head_ref || '');
+              prNumber = m && Number(m[1]);
+            } else if (process.env.INPUT_PR) {
+              prNumber = Number(process.env.INPUT_PR);
+            }
+            if (!prNumber) {
+              core.setFailed('Could not determine the pull request number.');
+              return;
+            }
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const prAuthor = pr.user.login.toLowerCase();
+
+            // ---------- 2. Policy + exceptions from the BASE branch ----------
+            async function readBaseJson(path, fallback) {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path, ref: pr.base.ref });
+                return JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
+              } catch (e) {
+                if (e.status === 404) {
+                  core.warning(`${path} not found on ${pr.base.ref}; using fail-closed defaults.`);
+                  return fallback;
+                }
+                // Malformed JSON or API error: fail closed.
+                throw new Error(`Cannot read ${path} from ${pr.base.ref}: ${e.message}`);
+              }
+            }
+            const policy = await readBaseJson('security/triage-policy.json', {});
+            const exceptionsFile = await readBaseJson('security/exceptions.json', { exceptions: [] });
+
+            const approvers = new Set(((policy.approvers && policy.approvers.users) || []).map((u) => String(u).toLowerCase()));
+            const maxExceptionDays = Number(policy.max_exception_days || 90);
+            const minReasonLength = Number(policy.min_reason_length || 15);
+            const now = new Date();
+
+            // ---------- 3. Rebuild every scanner thread ----------
+            const comments = await github.paginate(github.rest.pulls.listReviewComments, {
+              owner, repo, pull_number: prNumber, per_page: 100,
+            });
+            const roots = comments.filter((c) =>
+              !c.in_reply_to_id &&
+              c.user && c.user.login.toLowerCase() === BOT &&
+              VULN_ID_RE.test(c.body || ''));
+            const repliesByRoot = new Map();
+            for (const c of comments) {
+              if (!c.in_reply_to_id) continue;
+              if (!repliesByRoot.has(c.in_reply_to_id)) repliesByRoot.set(c.in_reply_to_id, []);
+              repliesByRoot.get(c.in_reply_to_id).push(c);
+            }
+
+            async function wasEdited(nodeId) {
+              const r = await github.graphql(
+                'query($id: ID!) { node(id: $id) { ... on PullRequestReviewComment { lastEditedAt } } }',
+                { id: nodeId });
+              return Boolean(r.node && r.node.lastEditedAt);
+            }
+
+            const findings = [];
+            for (const root of roots) {
+              const vulnId = VULN_ID_RE.exec(root.body)[1];
+              const typeMatch = /\*\*Vulnerability Type:\*\*\s*(.+)/.exec(root.body);
+              const f = {
+                vulnId,
+                title: typeMatch ? typeMatch[1].trim() : `Ostorlab vulnerability ${vulnId}`,
+                location: `${root.path}:${root.line || root.original_line || '?'}`,
+                url: root.html_url,
+                state: 'open',      // open | false_positive | exception | unconfirmed
+                key: null,          // Ostorlab ticket key from the bot confirmation
+                dismissedBy: null,
+                dismissedAt: null,
+                reason: '',
+                approvals: [],
+              };
+              let lastCmd = null;    // most recent human command in this thread
+              let pending = null;    // human command not yet answered by the bot
+
+              for (const c of (repliesByRoot.get(root.id) || []).sort(byTime)) {
+                const login = c.user.login.toLowerCase();
+                const body = c.body || '';
+
+                if (login === BOT) {
+                  const m = CONFIRM_RE.exec(body);
+                  pending = null; // any bot reply answers the pending command (success or refusal)
+                  if (!m) continue;
+                  f.key = m[2];
+                  if (m[1].toLowerCase() === 'reopened') {
+                    Object.assign(f, { state: 'open', dismissedBy: null, dismissedAt: null, reason: '', approvals: [] });
+                  } else {
+                    f.state = m[1].toLowerCase() === 'false positive' ? 'false_positive' : 'exception';
+                    f.dismissedBy = lastCmd ? lastCmd.login : 'unknown';
+                    f.dismissedAt = lastCmd ? lastCmd.at : c.created_at;
+                    f.reason = lastCmd ? lastCmd.reason : '';
+                  }
+                  continue;
+                }
+                if (c.user.type === 'Bot') continue;
+
+                const cmd = CMD_RE.exec(body);
+                if (cmd) {
+                  lastCmd = { login, at: c.created_at, kind: cmdKind(cmd[1]), reason: cmd[2].trim() };
+                  pending = lastCmd;
+                  if (lastCmd.kind !== 'open') f.approvals = []; // a new dismissal needs a new approval
+                  continue;
+                }
+                const appr = APPROVE_RE.exec(body);
+                if (appr) {
+                  f.approvals.push({ login, at: c.created_at, nodeId: c.node_id, reason: appr[1].trim(), url: c.html_url });
+                }
+              }
+
+              // A dismissal command with no bot reply at all: Ostorlab may still be
+              // processing it, or its confirmation was deleted. Treat as dismissed.
+              if (pending && pending.kind !== 'open' && f.state === 'open') {
+                Object.assign(f, { state: 'unconfirmed', dismissedBy: pending.login, dismissedAt: pending.at, reason: pending.reason });
+              }
+              findings.push(f);
+            }
+
+            // ---------- 4. Is each dismissal approved? ----------
+            const problems = [];
+            const rows = [];
+            for (const f of findings.filter((x) => x.state !== 'open')) {
+              const notes = [];
+              let approvedVia = null;
+
+              // 4a. /appsec-approve in the thread
+              for (const a of f.approvals) {
+                if (new Date(a.at) < new Date(f.dismissedAt)) { notes.push(`@${a.login}'s approval predates the dismissal`); continue; }
+                if (!approvers.has(a.login)) { notes.push(`@${a.login} is not an AppSec approver`); continue; }
+                if (a.login === prAuthor) { notes.push(`@${a.login} is the PR author (no self-approval)`); continue; }
+                if (a.login === f.dismissedBy) { notes.push(`@${a.login} dismissed the finding (no self-approval)`); continue; }
+                if (await wasEdited(a.nodeId)) { notes.push(`@${a.login}'s approval comment was edited and is ignored`); continue; }
+                approvedVia = `[/appsec-approve by @${a.login}](${a.url})`;
+                break;
+              }
+
+              // 4b. security/exceptions.json on the base branch
+              if (!approvedVia) {
+                for (const e of (exceptionsFile.exceptions || [])) {
+                  const matches = (f.key && e.ticket_key === f.key) || String(e.vulnerability_id || '') === f.vulnId;
+                  if (!matches) continue;
+                  if (e.repository && e.repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) continue;
+                  const approvedOn = new Date(e.approved_on);
+                  const expires = new Date(e.expires);
+                  if (isNaN(approvedOn) || isNaN(expires)) { notes.push('exceptions.json entry has invalid dates'); continue; }
+                  if (expires <= now) { notes.push(`exceptions.json entry expired on ${e.expires}`); continue; }
+                  if ((expires - approvedOn) / 86400000 > maxExceptionDays) { notes.push(`exceptions.json entry exceeds ${maxExceptionDays} days`); continue; }
+                  if (!approvers.has(String(e.approved_by || '').toLowerCase())) { notes.push('exceptions.json entry not approved by an AppSec approver'); continue; }
+                  approvedVia = `exceptions.json (approved by @${e.approved_by}, expires ${e.expires})`;
+                  break;
+                }
+              }
+
+              if (f.reason.length < minReasonLength) notes.push(`reason shorter than ${minReasonLength} characters`);
+
+              const stateLabel = { false_positive: 'False positive', exception: 'Exception', unconfirmed: 'Dismissal requested (no Ostorlab confirmation)' }[f.state];
+              rows.push([
+                `[${f.title}](${f.url})`, f.location, f.key || f.vulnId, stateLabel,
+                f.dismissedBy ? `@${f.dismissedBy}` : '?',
+                approvedVia ? `✅ ${approvedVia}` : '❌ needs AppSec approval',
+                notes.join('; ') || '',
+              ]);
+              if (!approvedVia) {
+                problems.push(`${f.title} (${f.key || 'vuln ' + f.vulnId}) at ${f.location} was marked "${stateLabel}" by @${f.dismissedBy} without AppSec approval`);
+              }
+            }
+
+            // ---------- 5. Report ----------
+            const header = ['Finding', 'Location', 'Ticket', 'Status', 'Dismissed by', 'Approval', 'Notes'];
+            const mdTable = rows.length
+              ? ['| ' + header.join(' | ') + ' |', '|' + header.map(() => '---').join('|') + '|',
+                 ...rows.map((r) => '| ' + r.map((x) => String(x).replace(/\|/g, '\\|').replace(/\n/g, ' ')).join(' | ') + ' |')].join('\n')
+              : '_No Ostorlab findings on this PR were dismissed from PR comments._';
+            const verdict = problems.length
+              ? `❌ **Blocked**: ${problems.length} dismissed finding(s) need AppSec approval.`
+              : '✅ **Passed**: every dismissed finding is approved, or none were dismissed.';
+            const approverList = approvers.size ? [...approvers].map((u) => '@' + u).join(', ') : '_none configured, so nothing can be approved_';
+            const body = [
+              MARKER,
+              '### 🛡️ Security triage gate',
+              verdict,
+              '',
+              mdTable,
+              '',
+              '<details><summary>How to get a dismissal approved</summary>',
+              '',
+              `- An AppSec approver (${approverList}) replies in the scanner's thread with \`/appsec-approve <reason>\`. The approver cannot be the PR author or the person who dismissed the finding, and edited approvals are ignored.`,
+              `- For a long-lived exception, AppSec adds an entry to \`security/exceptions.json\` on \`${pr.base.ref}\` (at most ${maxExceptionDays} days).`,
+              '- Or fix the code and reply `/reopen` to undo the dismissal.',
+              '</details>',
+            ].join('\n');
+
+            await core.summary.addRaw(body.replace(MARKER, '')).write();
+
+            // Informational PR comment (the required check is the source of truth).
+            try {
+              const issueComments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: prNumber, per_page: 100 });
+              const mine = issueComments.find((c) => c.user.type === 'Bot' && (c.body || '').startsWith(MARKER));
+              if (mine) {
+                if (mine.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+              } else if (rows.length) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
+              }
+            } catch (e) {
+              core.warning(`Could not post the PR comment (read-only token?): ${e.message}`);
+            }
+
+            if (problems.length) {
+              for (const p of problems) core.error(p, { title: 'Unapproved Ostorlab dismissal' });
+              core.setFailed(`${problems.length} Ostorlab finding(s) were dismissed without AppSec approval.`);
+            }

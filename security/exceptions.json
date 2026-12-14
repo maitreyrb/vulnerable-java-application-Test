@@ -1,0 +1,17 @@
+{
+  "_comment": "AppSec-approved, time-boxed exceptions for Ostorlab findings dismissed from PR comments. Only AppSec may change this file (CODEOWNERS). Match on ticket_key (from the bot's 'Marked as ... in Ostorlab (KEY)' reply) or vulnerability_id (from the scanner comment's hidden ostorlab-vulnerability-id). expires - approved_on must be <= max_exception_days.",
+  "_example": {
+    "ticket_key": "rydair-4876",
+    "vulnerability_id": "107928189",
+    "repository": "maitreyrb/vulnerable-java-application-Test",
+    "title": "Missing User (Dockerfile:24)",
+    "decision": "exception",
+    "justification": "Container runs in a sandboxed ECS task with read-only root filesystem; non-root user tracked in SEC-123.",
+    "compensating_control": "ECS task: readonlyRootFilesystem=true, no privileged mode",
+    "risk_owner": "team-lead-login",
+    "approved_by": "appsec-login",
+    "approved_on": "2026-12-14",
+    "expires": "2027-03-14"
+  },
+  "exceptions": []
+}
