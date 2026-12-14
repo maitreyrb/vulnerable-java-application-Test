@@ -13,5 +13,19 @@
     "approved_on": "2026-12-14",
     "expires": "2027-03-14"
   },
-  "exceptions": []
+  "exceptions": [
+    {
+      "ticket_key": "rydair-4891",
+      "vulnerability_id": "108217539",
+      "repository": "maitreyrb/vulnerable-java-application-Test",
+      "title": "Tainted System Command (LegacyAdminController.java:73)",
+      "decision": "false_positive",
+      "justification": "TEST: verifying the security-triage gate's exceptions.json approval path on PR #10.",
+      "compensating_control": "n/a (test)",
+      "risk_owner": "maitreyrb",
+      "approved_by": "maitreyrb",
+      "approved_on": "2026-12-14",
+      "expires": "2027-01-13"
+    }
+  ]
 }
