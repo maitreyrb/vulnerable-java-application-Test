@@ -73,8 +73,9 @@ In practice a developer can dismiss their own Critical finding and merge.
   one, the gate itself is protected by CODEOWNERS and the ruleset.
 - **Workflow-file trust:** workflows triggered by `pull_request` and by
   review comments run the YAML from the PR's own head commit. The gate
-  therefore decides only from the default-branch copy (`pull_request_target`
-  plus `workflow_run` through `security-triage-trigger.yml`). A PR could still
+  therefore decides only from the default-branch copy, started through
+  `workflow_run` by `security-triage-trigger.yml` (`pull_request_target` is
+  blocked on public repositories by default). A PR could still
   *add* a workflow that posts a fake `security-triage/decision` status, so
   the CODEOWNERS rule on `/.github/` with required code-owner review is
   essential. In an organisation, also enforce the gate as a ruleset *required

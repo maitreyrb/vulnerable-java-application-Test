@@ -1,6 +1,6 @@
 # Security triage trigger
 #
-# Does nothing by itself. Review-comment events run workflows from the PR's
+# Does nothing by itself. PR and review-comment events run workflows from the PR's
 # own head commit, which the PR author controls, so the decision is not made
 # here. When this run completes, the default-branch version of
 # security-triage-gate.yml starts through `workflow_run` and re-evaluates the PR.
@@ -8,6 +8,8 @@
 name: Security triage trigger
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review_comment:
     types: [created, edited, deleted]
   pull_request_review:
